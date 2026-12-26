@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or idea
+    url: https://github.com/coimstark/tibero-rs/discussions
+    about: Ask here if you are not sure that it is a defect.
+  - name: Security problem
+    url: https://github.com/coimstark/tibero-rs/security/advisories/new
+    about: Report it privately.

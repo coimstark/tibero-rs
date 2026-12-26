@@ -1,9 +1,19 @@
 # tibero
 
+[![crates.io](https://img.shields.io/crates/v/tibero)](https://crates.io/crates/tibero)
+[![docs.rs](https://img.shields.io/docsrs/tibero)](https://docs.rs/tibero)
+[![CI](https://github.com/coimstark/tibero-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/coimstark/tibero-rs/actions/workflows/ci.yml)
+[![Licence](https://img.shields.io/crates/l/tibero)](#licence)
+
 An asynchronous client for the [Tibero](https://www.tmaxtibero.com) database, built on the
 vendor's native client library, tbCLI. It has a connection pool, transactions, prepared
 statements, typed rows, streaming results and real server-side cancellation. There is no
 Java, no ODBC driver manager and no home-made network protocol.
+
+```bash
+cargo add tibero
+cargo add tokio --features full
+```
 
 ```rust,no_run
 use tibero::{ConnectOptions, Pool, PoolOptions, query};
@@ -27,6 +37,60 @@ transaction.commit().await?;
 # Ok(())
 # }
 ```
+
+## Examples
+
+A transaction is rolled back when it is dropped without `commit`:
+
+```rust,no_run
+# use tibero::{Pool, query};
+# async fn example(pool: &Pool) -> tibero::Result<()> {
+let mut transaction = pool.begin().await?;
+let done = query("UPDATE ACCOUNT SET BALANCE = BALANCE - ? WHERE ID = ?")
+    .bind(10i64)
+    .bind(42i64)
+    .execute(&mut transaction)
+    .await?;
+if done.rows_affected == Some(1) {
+    transaction.commit().await?;
+} else {
+    transaction.rollback().await?;
+}
+# Ok(())
+# }
+```
+
+A prepared statement belongs to one connection, and runs again with other values:
+
+```rust,no_run
+# use tibero::Pool;
+# async fn example(pool: &Pool) -> tibero::Result<()> {
+let mut connection = pool.acquire().await?;
+let by_id = connection.prepare("SELECT NAME FROM CUSTOMER WHERE ID = ?").await?;
+for id in [1i64, 2, 3] {
+    for row in by_id.query().bind(id).fetch_all(&mut connection).await? {
+        println!("{:?}", row.try_get::<Option<String>>("NAME")?);
+    }
+}
+# Ok(())
+# }
+```
+
+Whether a failed statement may be sent again:
+
+```rust,no_run
+# use tibero::{Error, Pool, query};
+# async fn example(pool: &Pool) {
+match query("DELETE FROM CART WHERE ID = ?").bind(7i64).execute(pool).await {
+    Ok(done) => println!("{:?}", done.rows_affected),
+    Err(Error::OutcomeUnknown(_)) => println!("Look at the table before you repeat this."),
+    Err(error) => println!("Refused: {error} ({:?})", error.native_code()),
+}
+# }
+```
+
+[`examples/`](https://github.com/coimstark/tibero-rs/tree/main/crates/tibero/examples) has two
+programs to run: one tells whether the client on your computer can be used, the other runs a query.
 
 ## The vendor client
 
@@ -114,6 +178,15 @@ changes nothing.
 - One process can use one client version.
 - Array binding, output parameters, `REF CURSOR` and named types are not supported yet.
 - Requires Rust 1.100 and a Tokio runtime with the time driver enabled.
+
+[Thoptera](https://github.com/coimstark/thoptera), a database manager, uses this crate through its
+[driver for DBX](https://github.com/coimstark/dbx/tree/thoptera/crates/dbx-driver-tibero).
+
+Questions are welcome in [Discussions](https://github.com/coimstark/tibero-rs/discussions), and
+changes as described in [CONTRIBUTING.md](https://github.com/coimstark/tibero-rs/blob/main/CONTRIBUTING.md).
+Report security problems [privately](https://github.com/coimstark/tibero-rs/security/advisories/new).
+
+## Licence
 
 This is an independent project. It is not affiliated with TmaxTibero. Licensed under
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you prefer.

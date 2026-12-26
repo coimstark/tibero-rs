@@ -1,0 +1,26 @@
+name: Defect
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Leave out passwords, host names and real data.
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Crate, Rust, operating system and architecture, Tibero server and client
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did
+      description: The smallest program that shows it, with invented tables
+      render: rust
+    validations: { required: true }
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what you expected
+      description: The error as `{error}` prints it, with `kind()` and `native_code()`. Both are safe to post.
+    validations: { required: true }
