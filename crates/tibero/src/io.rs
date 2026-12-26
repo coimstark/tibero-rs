@@ -125,7 +125,7 @@ impl Bound {
                     hour: v.hour().into(),
                     minute: v.minute().into(),
                     second: v.second().into(),
-                    fraction: v.nanosecond().into(),
+                    fraction: v.nanosecond() as _,
                 }));
                 bound.c_type = SQL_C_TYPE_TIMESTAMP as i16;
                 bound.sql_type = SQL_TYPE_TIMESTAMP as i16;
