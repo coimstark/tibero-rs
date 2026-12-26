@@ -115,5 +115,8 @@ changes nothing.
 - Array binding, output parameters, `REF CURSOR` and named types are not supported yet.
 - Requires Rust 1.100 and a Tokio runtime with the time driver enabled.
 
+[Thoptera](https://github.com/coimstark/thoptera), a database manager, uses this crate through its
+[driver for DBX](https://github.com/coimstark/dbx/tree/thoptera/crates/dbx-driver-tibero).
+
 This is an independent project. It is not affiliated with TmaxTibero. Licensed under
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you prefer.
