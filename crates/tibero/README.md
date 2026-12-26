@@ -1,0 +1,119 @@
+# tibero
+
+An asynchronous client for the [Tibero](https://www.tmaxtibero.com) database, built on the
+vendor's native client library, tbCLI. It has a connection pool, transactions, prepared
+statements, typed rows, streaming results and real server-side cancellation. There is no
+Java, no ODBC driver manager and no home-made network protocol.
+
+```rust,no_run
+use tibero::{ConnectOptions, Pool, PoolOptions, query};
+
+# async fn example() -> tibero::Result<()> {
+let options = ConnectOptions::direct("db.example.com", 8629, "tibero", "scott", "secret")?;
+let pool = Pool::connect(options, PoolOptions::default()).await?;
+
+let row = query("SELECT ? AS ID, SYSDATE AS TODAY FROM DUAL").bind(42i64).fetch_one(&pool).await?;
+let id: i64 = row.try_get("ID")?;
+let today: tibero::Timestamp = row.try_get("TODAY")?;
+
+let mut transaction = pool.begin().await?;
+query("UPDATE ACCOUNT SET BALANCE = BALANCE - ? WHERE ID = ?")
+    .bind(10i64)
+    .bind(id)
+    .execute(&mut transaction)
+    .await?;
+transaction.commit().await?;
+# let _ = today;
+# Ok(())
+# }
+```
+
+## The vendor client
+
+This crate contains no vendor code. You need the Tibero client from your own Tibero
+installation or from TmaxTibero, under their licence. It is loaded while your program runs,
+so everything compiles without it, on every platform.
+
+The client is looked for in this order:
+
+1. the directory given to `ConnectOptions::client_directory`,
+2. the directory in `TIBERO_NATIVE_LIB_DIR`,
+3. `client/lib`, `client/bin`, `lib` and `bin` of `TB_HOME`,
+4. where the system looks for libraries.
+
+On Linux, `LD_LIBRARY_PATH` is not needed for the first three. `client::check` tells whether a
+client can be used, before you connect. The error names the places that were searched, or the
+reason the system gave.
+
+| Platform | State |
+| --- | --- |
+| Linux x86_64 with glibc, Tibero 7 | tested against a real server |
+| Linux aarch64 with glibc | compiles; not tested, needs a client for that architecture |
+| Windows x86_64 | compiles; not tested against a server |
+| macOS, musl | compiles; no vendor client is known, so connecting fails with `Error::Client` |
+
+## Behaviour worth knowing
+
+**Values are exact.** Cells arrive as the text the server sent, or as bytes. Converting to
+`i64`, `f64`, `Decimal`, `Timestamp`, `bool` and so on either works exactly or is an error. `NULL`
+is only accepted by `Option`.
+
+| Tibero | Rust |
+| --- | --- |
+| `NUMBER` | `i64`, `i32`, `Decimal`, `f64`, `String` |
+| `BINARY_FLOAT`, `BINARY_DOUBLE` | `f64`, `String` |
+| `CHAR`, `VARCHAR`, `NCHAR`, `NVARCHAR2`, `CLOB`, `NCLOB`, `LONG` | `String` |
+| `RAW`, `BLOB`, `LONG RAW` | `Vec<u8>` |
+| `DATE`, `TIMESTAMP` | `Timestamp`, `chrono::NaiveDateTime` and `NaiveDate` (feature `chrono`), `String` |
+| `TIMESTAMP WITH TIME ZONE`, intervals | `String` |
+
+Bind `Clob` and `Blob` for large parameters.
+
+**Results are never shortened silently.** `Limits` protects `fetch_all` from results that are too
+large. More than the limit is an error. Use `Limits::unlimited()` with a stream, which holds only
+a few batches in memory:
+
+```rust,no_run
+# use tibero::{Limits, Pool, query};
+# async fn example(pool: &Pool) -> tibero::Result<()> {
+let mut rows = query("SELECT * FROM BIG_TABLE").limits(Limits::unlimited()).no_timeout().fetch(pool).await?;
+let columns = rows.columns().await?; // also for an empty result
+while let Some(batch) = rows.next_batch().await? {
+    println!("{} rows of {} columns", batch.len(), columns.len());
+}
+# Ok(())
+# }
+```
+
+**Dropping cancels.** A statement whose future or stream is dropped, or whose time is up, is
+stopped on the server. Its connection is used again only after the server has answered.
+
+**Unknown outcomes are reported as unknown.** If the time runs out or the connection breaks
+while a change is being made, you get `Error::OutcomeUnknown`. Nothing is ever sent a second time.
+Check the data before you repeat the change.
+
+**Errors can be logged.** `Display` and `Debug` contain the operation, the server's error code and
+the SQLSTATE, but never SQL, values or the server's text. `Error::message` gives you that text to
+show to the user. `Error::kind` groups errors.
+
+**Each connection has its own thread,** which all calls for that connection run on. Tokio's
+threads are never blocked.
+
+**The environment is changed once.** tbCLI reads its settings from environment variables. The
+first connection made with `ConnectOptions::direct` or `definition` sets those it needs. See
+`ConnectOptions::direct` for the list. `ConnectOptions::alias` uses your own `tbdsn.tbr` and
+changes nothing.
+
+## Features
+
+- `chrono`: conversions for `NaiveDate` and `NaiveDateTime`.
+- `checksums`: `client::identify` recognises the client builds that this crate was tested with.
+
+## Limits
+
+- One process can use one client version.
+- Array binding, output parameters, `REF CURSOR` and named types are not supported yet.
+- Requires Rust 1.100 and a Tokio runtime with the time driver enabled.
+
+This is an independent project. It is not affiliated with TmaxTibero. Licensed under
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you prefer.

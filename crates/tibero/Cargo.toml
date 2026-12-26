@@ -1,0 +1,31 @@
+[package]
+name = "tibero"
+description = "Asynchronous Tibero client: connection pool, transactions, prepared statements and typed rows on the vendor's native client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["tibero", "database", "sql", "async", "tokio"]
+categories = ["database", "asynchronous"]
+
+[features]
+# Conversions for `chrono::NaiveDate` and `chrono::NaiveDateTime`.
+chrono = ["dep:chrono"]
+# Recognise the client builds that this crate was tested with.
+checksums = ["tibero-sys/checksums"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, optional = true }
+futures-core = "0.3"
+tibero-sys = { version = "0.4.0", path = "../tibero-sys" }
+tokio.workspace = true
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+zeroize = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[package.metadata.docs.rs]
+all-features = true
