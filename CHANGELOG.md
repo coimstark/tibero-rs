@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+
+- Connections no longer need the vendor client. The crate speaks Tibero's network protocol itself, on
+  every platform. `ConnectOptions::direct` and `definition` use it by default.
+- `ConnectOptions::vendor_client` selects the vendor's library as before. `alias`, `from_env` and
+  `client_directory` always use it.
+- `ConnectOptions::tls` and `Tls` for encrypted connections, with the feature `tls`. A definition with
+  `PROTOCOL=TCPS` also encrypts.
+- `definition` accepts only the keys that it understands, unless the vendor client is used.
+- A refused login has the SQLSTATE 28000.
+- `tibero-sys` has not changed.
+
 ## 0.4.0
 
 First public version.

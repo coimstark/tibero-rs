@@ -677,23 +677,23 @@ fn decode(bytes: Vec<u8>, binary: bool) -> Result<Value, Error> {
 }
 
 /// What one result may still use.
-struct Budget {
+pub(crate) struct Budget {
     limits: Limits,
     rows: usize,
     bytes: usize,
 }
 impl Budget {
-    fn new(limits: Limits) -> Self {
+    pub(crate) fn new(limits: Limits) -> Self {
         Self { limits, rows: 0, bytes: 0 }
     }
-    fn row(&mut self, columns: usize) -> Result<(), Error> {
+    pub(crate) fn row(&mut self, columns: usize) -> Result<(), Error> {
         self.rows += 1;
         if self.rows > self.limits.rows {
             return Err(Error::Input("Result row limit exceeded"));
         }
         self.bytes(columns * size_of::<Value>() + size_of::<Row>())
     }
-    fn bytes(&mut self, bytes: usize) -> Result<(), Error> {
+    pub(crate) fn bytes(&mut self, bytes: usize) -> Result<(), Error> {
         self.bytes = self.bytes.saturating_add(bytes);
         if self.bytes > self.limits.bytes {
             return Err(Error::Input("Result byte limit exceeded"));

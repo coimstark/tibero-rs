@@ -5,10 +5,10 @@
 [![CI](https://github.com/coimstark/tibero-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/coimstark/tibero-rs/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/crates/l/tibero)](#licence)
 
-An asynchronous client for the [Tibero](https://www.tmaxtibero.com) database, built on the
-vendor's native client library, tbCLI. It has a connection pool, transactions, prepared
-statements, typed rows, streaming results and real server-side cancellation. There is no
-Java, no ODBC driver manager and no home-made network protocol.
+An asynchronous client for the [Tibero](https://www.tmaxtibero.com) database. It speaks the
+server's network protocol itself, so there is nothing to install: no vendor library, no Java, no
+ODBC. It has a connection pool, transactions, prepared statements, typed rows, streaming results
+and real server-side cancellation.
 
 ```bash
 cargo add tibero
@@ -90,31 +90,56 @@ match query("DELETE FROM CART WHERE ID = ?").bind(7i64).execute(pool).await {
 ```
 
 [`examples/`](https://github.com/coimstark/tibero-rs/tree/main/crates/tibero/examples) has two
-programs to run: one tells whether the client on your computer can be used, the other runs a query.
+programs to run: one runs a query, the other tells whether a vendor client can be used.
+
+## What was tested
+
+| | State |
+| --- | --- |
+| Reading, parameters, large objects, blocks, cancellation: macOS arm64, Linux x86_64, Linux arm64 | tested against a real Tibero 7 server with a UTF-8 database |
+| Changed rows, commit, lost connections, unknown outcomes | tested against an invented server only |
+| TLS | tested against an invented server only |
+| Windows, macOS x86_64 | the same code; not tested against a real server |
+| Tibero 6, databases with another character set | not tested |
+
+TmaxTibero does not publish its protocol. What this crate knows about it, and how well each part was
+checked, is in [docs/protocol.md](https://github.com/coimstark/tibero-rs/blob/main/docs/protocol.md).
+If your server behaves differently, please [report it](https://github.com/coimstark/tibero-rs/issues).
+
+## Encryption
+
+The password is always encrypted with a key that the server sends, but nothing proves whose key it is, and
+the rest is readable on the network. Use TLS in networks that you do not trust. The server must be set up
+for it; it then listens two ports above its normal port.
+
+```rust,no_run
+# use tibero::{ConnectOptions, Tls};
+# fn example() -> tibero::Result<()> {
+let options = ConnectOptions::direct("db.example.com", 8629, "tibero", "scott", "secret")?.tls(Tls::Verified);
+# Ok(())
+# }
+```
+
+`Tls::Verified` checks the certificate against the authorities that the system trusts,
+`Tls::Authority` against your own. `Tls::Unverified` encrypts without checking who answers.
 
 ## The vendor client
 
-This crate contains no vendor code. You need the Tibero client from your own Tibero
-installation or from TmaxTibero, under their licence. It is loaded while your program runs,
-so everything compiles without it, on every platform.
+`ConnectOptions::vendor_client` connects through the vendor's own library tbCLI instead, with the
+same results. You need it only for entries of an existing `tbdsn.tbr`
+(`ConnectOptions::alias`), or if the server does something that this crate does not know yet.
 
-The client is looked for in this order:
+This crate contains no vendor code. The library comes from your own Tibero installation or from
+TmaxTibero, under their licence. It is loaded while your program runs, from the first of these:
 
 1. the directory given to `ConnectOptions::client_directory`,
 2. the directory in `TIBERO_NATIVE_LIB_DIR`,
 3. `client/lib`, `client/bin`, `lib` and `bin` of `TB_HOME`,
 4. where the system looks for libraries.
 
-On Linux, `LD_LIBRARY_PATH` is not needed for the first three. `client::check` tells whether a
-client can be used, before you connect. The error names the places that were searched, or the
-reason the system gave.
-
-| Platform | State |
-| --- | --- |
-| Linux x86_64 with glibc, Tibero 7 | tested against a real server |
-| Linux aarch64 with glibc | compiles; not tested, needs a client for that architecture |
-| Windows x86_64 | compiles; not tested against a server |
-| macOS, musl | compiles; no vendor client is known, so connecting fails with `Error::Client` |
+It was tested on Linux x86_64 with glibc. No vendor client is known for macOS or musl. One process can
+use one version. tbCLI reads its settings from environment variables, so the first such connection sets
+those it needs; see `ConnectOptions::vendor_client` for the list.
 
 ## Behaviour worth knowing
 
@@ -163,19 +188,14 @@ show to the user. `Error::kind` groups errors.
 **Each connection has its own thread,** which all calls for that connection run on. Tokio's
 threads are never blocked.
 
-**The environment is changed once.** tbCLI reads its settings from environment variables. The
-first connection made with `ConnectOptions::direct` or `definition` sets those it needs. See
-`ConnectOptions::direct` for the list. `ConnectOptions::alias` uses your own `tbdsn.tbr` and
-changes nothing.
-
 ## Features
 
+- `tls` (on by default): encrypted connections.
 - `chrono`: conversions for `NaiveDate` and `NaiveDateTime`.
-- `checksums`: `client::identify` recognises the client builds that this crate was tested with.
+- `checksums`: `client::identify` recognises the vendor client builds that this crate was tested with.
 
 ## Limits
 
-- One process can use one client version.
 - Array binding, output parameters, `REF CURSOR` and named types are not supported yet.
 - Requires Rust 1.100 and a Tokio runtime with the time driver enabled.
 

@@ -1,7 +1,17 @@
 //! Writes to a table that it creates and drops. See `docs/testing.md`.
 
+mod server;
+
 use std::time::{Duration, Instant};
 use tibero::{Clob, ConnectOptions, Decimal, Error, FromRow, Limits, Pool, PoolOptions, Result, Row, query, query_as};
+
+/// `TIBERO_ENV_FILE`, or an entry in `tbdsn.tbr` through the vendor client.
+fn options() -> ConnectOptions {
+    match std::env::var_os("TIBERO_ENV_FILE") {
+        Some(_) => server::options(),
+        None => ConnectOptions::from_env().expect("real Tibero credentials/configuration required"),
+    }
+}
 
 static TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -262,12 +272,10 @@ async fn actual_tibero_contract_and_cleanup() {
         "explicit scoped integration DDL opt-in required"
     );
     let table = owned_table();
-    let pool = Pool::connect(
-        ConnectOptions::from_env().expect("real Tibero credentials/configuration required"),
-        PoolOptions { acquire_timeout: Duration::from_secs(10), ..PoolOptions::default() },
-    )
-    .await
-    .expect("real Tibero connection required");
+    let pool =
+        Pool::connect(options(), PoolOptions { acquire_timeout: Duration::from_secs(10), ..PoolOptions::default() })
+            .await
+            .expect("real Tibero connection required");
     let exists = |table: String| {
         let pool = pool.clone();
         async move {
@@ -325,7 +333,7 @@ async fn cleanup_owned_table() {
     let _serial = TEST_SERIAL.lock().await;
     assert_eq!(std::env::var("TIBERO_INTEGRATION_ALLOW_DDL").as_deref(), Ok("1"));
     let table = owned_table();
-    let pool = Pool::from_env().await.expect("real Tibero required for cleanup");
+    let pool = Pool::connect(options(), PoolOptions::default()).await.expect("real Tibero required for cleanup");
     let n = query("SELECT COUNT(*) AS N FROM USER_TABLES WHERE TABLE_NAME=?")
         .bind(table.clone())
         .fetch_one(&pool)

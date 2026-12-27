@@ -1,4 +1,4 @@
-use crate::{Error, error::Diagnostic};
+use crate::{Error, direct::Link, error::Diagnostic};
 use std::{cell::Cell, marker::PhantomData, rc::Rc, sync::Arc, sync::Mutex};
 use tibero_sys::*;
 
@@ -63,7 +63,11 @@ pub(crate) struct Running(Mutex<RunningStatement>);
 struct RunningStatement {
     /// Number of the request, 0 while the worker is idle.
     request: u64,
-    statement: Option<SqlHandle>,
+    statement: Option<(SqlHandle, &'static Api)>,
+    /// A session without the vendor client, with its number and serial number.
+    link: Option<(Arc<Link>, u32, u32)>,
+    /// A cancellation was sent on the link.
+    canceled: bool,
 }
 
 impl Running {
@@ -78,18 +82,47 @@ impl Running {
     }
     /// Asks the server to stop the statement of `request`. Returns whether that request is
     /// still running. The lock keeps the statement alive during the call.
-    pub(crate) fn cancel(&self, api: &Api, request: u64) -> bool {
-        let running = self.lock();
+    pub(crate) fn cancel(&self, request: u64) -> bool {
+        let mut running = self.lock();
         if running.request != request {
             return false;
         }
+        if running.cancel_link() {
+            return true;
+        }
         // The client reads TB_SID for this function only, and crashes if it is not set.
         let possible = std::env::var_os("TB_SID").is_some_and(|value| !value.is_empty());
-        if let (true, Some(statement), Some(cancel)) = (possible, running.statement, api.SQLCancel) {
+        if let (true, Some((statement, api))) = (possible, running.statement)
+            && let Some(cancel) = api.SQLCancel
+        {
             // The interface allows this one function to be called from another thread.
             unsafe { cancel(statement) };
         }
         true
+    }
+    pub(crate) fn set_link(&self, link: Option<(Arc<Link>, u32, u32)>) {
+        let mut running = self.lock();
+        running.link = link;
+        running.canceled = false;
+    }
+    /// The worker's own cancellation, when the time is up. Returns whether it was sent.
+    pub(crate) fn cancel_now(&self) -> bool {
+        let mut running = self.lock();
+        running.request != 0 && running.cancel_link()
+    }
+    /// Ends the request and tells whether a cancellation was sent during it.
+    pub(crate) fn finish(&self) -> bool {
+        let mut running = self.lock();
+        running.request = 0;
+        std::mem::take(&mut running.canceled)
+    }
+}
+
+impl RunningStatement {
+    fn cancel_link(&mut self) -> bool {
+        let sent = self.link.as_ref().is_some_and(|(link, session, serial)| link.cancel(*session, *serial));
+        self.canceled |= sent;
+        sent
     }
 }
 
@@ -157,7 +190,7 @@ impl Handle {
 
     /// Lets `running` cancel this statement until it is released.
     pub(crate) fn cancellable(&mut self, running: &Arc<Running>) {
-        running.lock().statement = Some(self.raw);
+        running.lock().statement = Some((self.raw, self.api));
         self.running = Some(running.clone());
     }
 
@@ -305,8 +338,8 @@ impl Drop for Connection<'_> {
 
 #[path = "io.rs"]
 mod io;
-pub(crate) use io::Batch;
 pub use io::Limits;
+pub(crate) use io::{Batch, Budget};
 
 #[cfg(test)]
 mod affinity_tests {

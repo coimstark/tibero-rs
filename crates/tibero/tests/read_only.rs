@@ -2,12 +2,15 @@
 //!
 //! `TIBERO_ENV_FILE` names a file with `TIBERO_HOST`, `TIBERO_PORT`, `TIBERO_DATABASE`,
 //! `TIBERO_USER` and `TIBERO_PASSWORD`, one `NAME=value` per line. It is read here, so that no
-//! password appears in the environment or in a command line.
+//! password appears in the environment or in a command line. With `TIBERO_VENDOR_CLIENT` set to
+//! anything, the same checks run through the vendor client.
 
-use std::collections::HashMap;
+mod server;
+
+use server::options;
 use std::fmt::Display;
 use std::time::{Duration, Instant};
-use tibero::{Blob, Clob, ConnectOptions, Decimal, Error, Limits, Pool, PoolOptions, Result, Timestamp, Value, query};
+use tibero::{Blob, Clob, Decimal, Error, Limits, Pool, PoolOptions, Result, Timestamp, Value, query};
 
 #[derive(Default)]
 struct Report {
@@ -35,20 +38,6 @@ impl Report {
         };
         self.record(step, result);
     }
-}
-
-fn options() -> ConnectOptions {
-    let path = std::env::var_os("TIBERO_ENV_FILE").expect("TIBERO_ENV_FILE is not set");
-    let text = std::fs::read_to_string(path).unwrap_or_else(|_| panic!("TIBERO_ENV_FILE cannot be read"));
-    let values: HashMap<_, _> = text
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("export ").unwrap_or(line.trim()).split_once('='))
-        .map(|(name, value)| (name.trim(), value.trim().trim_matches(['"', '\''])))
-        .collect();
-    let get = |name: &str| *values.get(name).unwrap_or_else(|| panic!("{name} is missing"));
-    let port = get("TIBERO_PORT").parse().unwrap_or_else(|_| panic!("TIBERO_PORT is invalid"));
-    ConnectOptions::direct(get("TIBERO_HOST"), port, get("TIBERO_DATABASE"), get("TIBERO_USER"), get("TIBERO_PASSWORD"))
-        .unwrap_or_else(|_| panic!("the connection settings are invalid"))
 }
 
 async fn text(pool: &Pool, sql: &str) -> Result<String> {
@@ -219,6 +208,16 @@ async fn results(report: &mut Report, pool: &Pool) {
         .fetch_all(pool)
         .await;
     report.expect("a limit is an error, not a shorter result", Ok(matches!(limit, Err(Error::Input(_)))));
+    let reached = async {
+        let mut connection = pool.acquire().await?;
+        let long = query("SELECT LEVEL AS N, RPAD('x',100,'x') AS T FROM DUAL CONNECT BY LEVEL<=200000")
+            .limits(Limits { rows: 5000, ..Limits::default() })
+            .fetch_all(&mut connection)
+            .await;
+        let after = query("SELECT 7 AS N FROM DUAL").fetch_one(&mut connection).await?;
+        Ok(matches!(long, Err(Error::Input(_))) && after.try_get_at::<i64>(0)? == 7)
+    };
+    report.expect("a limit in the middle leaves the connection usable", reached.await);
     let no_rows = query("BEGIN NULL; END;").fetch_all(pool).await;
     report.expect("fetching from a block is refused", Ok(matches!(no_rows, Err(Error::Input(_)))));
     let block = query("BEGIN NULL; END;").execute(pool).await;

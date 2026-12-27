@@ -1,7 +1,7 @@
 [package]
 name = "tibero"
-description = "Asynchronous Tibero client: connection pool, transactions, prepared statements and typed rows on the vendor's native client"
-version.workspace = true
+description = "Asynchronous Tibero client: connection pool, transactions, prepared statements and typed rows, without a vendor library"
+version = "0.5.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -11,20 +11,33 @@ keywords = ["tibero", "database", "sql", "async", "tokio"]
 categories = ["database", "asynchronous"]
 
 [features]
+default = ["tls"]
+# Encrypted connections (`Tls`).
+tls = ["dep:rustls", "dep:rustls-native-certs"]
 # Conversions for `chrono::NaiveDate` and `chrono::NaiveDateTime`.
 chrono = ["dep:chrono"]
 # Recognise the client builds that this crate was tested with.
 checksums = ["tibero-sys/checksums"]
 
 [dependencies]
+base64 = "0.22"
 chrono = { version = "0.4", default-features = false, optional = true }
+encoding_rs = "0.8"
 futures-core = "0.3"
+gethostname = "1"
+iana-time-zone = "0.1"
+# Only encrypts. The timing weakness RUSTSEC-2023-0071 concerns decryption.
+rsa = { version = "0.9", default-features = false, features = ["getrandom", "pem", "u64_digit"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
+sha1 = { version = "0.10", default-features = false }
 tibero-sys = { version = "0.4.0", path = "../tibero-sys" }
 tokio.workspace = true
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 zeroize = "1"
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [package.metadata.docs.rs]

@@ -1,6 +1,6 @@
 use std::fmt;
 
-/// Text that the vendor client reported. It can quote SQL or data, so `Debug` hides it.
+/// Text that the server or the vendor client reported. It can quote SQL or data, so `Debug` hides it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Diagnostic(pub(crate) String);
 
@@ -58,7 +58,7 @@ pub enum Error {
     Driver {
         /// What was being done, for example `prepare`.
         operation: &'static str,
-        /// Return code of tbCLI.
+        /// Return code of tbCLI: 1 for a warning, -1 for an error.
         result: i16,
         /// SQLSTATE, five characters.
         sqlstate: Option<String>,

@@ -1,6 +1,7 @@
-use crate::native::{Batch, Environment, Running};
+use crate::native::{Batch, Environment, Limits, Running};
 use crate::query::Execution;
-use crate::{Column, ConnectOptions, Error, Query, Result};
+use crate::settings::Target;
+use crate::{Column, ConnectOptions, Error, Query, Result, Value, direct, native};
 use std::{
     sync::{
         Arc, Mutex, Weak,
@@ -137,7 +138,7 @@ impl Drop for CancelOnDrop {
 /// Most abandoned statements end by themselves at the next batch. The others are cancelled
 /// on the server. That is repeated for a while, because a cancellation that arrives just
 /// before the statement starts has no effect.
-fn cancel_abandoned(api: &'static tibero_sys::Api, running: Vec<Arc<Running>>, abandoned: StdReceiver<Abandoned>) {
+fn cancel_abandoned(running: Vec<Arc<Running>>, abandoned: StdReceiver<Abandoned>) {
     const FIRST: Duration = Duration::from_millis(50);
     let mut waiting: Vec<(usize, u64, Instant, u32)> = Vec::new();
     loop {
@@ -157,7 +158,7 @@ fn cancel_abandoned(api: &'static tibero_sys::Api, running: Vec<Arc<Running>>, a
             }
             *attempts += 1;
             *due = Instant::now() + FIRST * 2u32.pow(*attempts);
-            running[*worker].cancel(api, *request) && *attempts < 8
+            running[*worker].cancel(*request) && *attempts < 8
         });
     }
 }
@@ -187,7 +188,7 @@ impl State {
 #[derive(Clone)]
 pub struct Pool(Arc<State>);
 impl Pool {
-    /// Loads the vendor client and opens the first connections.
+    /// Opens the first connections, after loading the vendor client if `options` ask for it.
     pub async fn connect(options: ConnectOptions, tuning: PoolOptions) -> Result<Self> {
         if tuning.max_connections == 0
             || tuning.max_connections > 1024
@@ -199,21 +200,20 @@ impl Pool {
         {
             return Err(Error::Input("Invalid Tibero pool configuration"));
         }
-        // Reads files and loads a library.
+        // Can read files and load a library.
         let (options, resolved) = tokio::task::spawn_blocking(move || {
             let resolved = options.resolve();
             (options, resolved)
         })
         .await
         .map_err(|_| Error::Closed)?;
-        let (client, alias) = resolved?;
-        let login = Arc::new(Login { client, alias, options });
+        let login = Arc::new(Login { target: resolved?, options, timeout: tuning.connect_timeout });
         let running: Vec<_> = (0..tuning.max_connections).map(|_| Arc::new(Running::default())).collect();
         let (cancel, abandoned) = std::sync::mpsc::channel();
         let canceller = running.clone();
         std::thread::Builder::new()
             .name("tibero-cancel".into())
-            .spawn(move || cancel_abandoned(client.api(), canceller, abandoned))
+            .spawn(move || cancel_abandoned(canceller, abandoned))
             .map_err(|_| Error::Closed)?;
         let mut senders = Vec::new();
         let mut receivers = Vec::new();
@@ -504,21 +504,121 @@ fn broken(error: &Error) -> bool {
         _ => false,
     }
 }
-/// Whether the server connection is gone. The vendor reports that in several ways, so an
-/// error that does not clearly concern the statement is settled by asking the server.
-fn connection_lost(connection: &crate::native::Connection<'_>, error: &Error) -> bool {
-    match error {
-        Error::Driver { sqlstate: Some(state), .. } if state.starts_with("08") => true,
-        Error::Driver { sqlstate: Some(state), .. } if ["21", "22", "23", "42", "44"].contains(&&state[..2]) => false,
-        Error::Driver { .. } | Error::Cleanup { .. } => !connection.alive(),
-        _ => false,
-    }
-}
 /// Everything a worker needs to connect, also later.
 struct Login {
-    client: &'static tibero_sys::Client,
-    alias: String,
+    target: Target,
     options: ConnectOptions,
+    timeout: Duration,
+}
+
+/// What a worker keeps between its connections.
+enum Client<'a> {
+    Direct(&'a crate::settings::Address),
+    Vendor(Environment, &'a str),
+}
+impl<'a> Client<'a> {
+    fn new(login: &'a Login, running: &Arc<Running>) -> Result<Self> {
+        Ok(match &login.target {
+            Target::Direct(address) => Self::Direct(address),
+            Target::Vendor(client, alias) => Self::Vendor(Environment::new(client, running.clone())?, alias),
+        })
+    }
+    fn connect(&self, login: &Login, running: &Arc<Running>) -> Result<Session<'_>> {
+        let ConnectOptions { username, password, .. } = &login.options;
+        Ok(match self {
+            Self::Direct(address) => {
+                Session::Direct(direct::Connection::open(address, username, password, login.timeout, running)?)
+            }
+            Self::Vendor(environment, alias) => Session::Vendor(environment.connect(alias, username, password)?),
+        })
+    }
+    fn failed_cleanup(&self) -> bool {
+        matches!(self, Self::Vendor(environment, _) if environment.failed_cleanup())
+    }
+    /// Drops a connection the server no longer has.
+    fn discard_lost(&self, session: Session<'_>) {
+        if let (Self::Vendor(environment, _), Session::Vendor(connection)) = (self, session) {
+            environment.discard_lost(connection);
+        }
+    }
+    fn close(self) -> Result<()> {
+        match self {
+            Self::Direct(_) => Ok(()),
+            Self::Vendor(environment, _) => environment.close(),
+        }
+    }
+}
+
+/// One session, on either client.
+enum Session<'a> {
+    Direct(direct::Connection),
+    Vendor(native::Connection<'a>),
+}
+impl Session<'_> {
+    fn autocommit(&self, enabled: bool) -> Result<()> {
+        match self {
+            Self::Direct(connection) => connection.autocommit(enabled),
+            Self::Vendor(connection) => connection.autocommit(enabled),
+        }
+    }
+    fn end(&self, commit: bool) -> Result<()> {
+        match self {
+            Self::Direct(connection) => connection.end(commit),
+            Self::Vendor(connection) => connection.end(commit),
+        }
+    }
+    fn alive(&self) -> bool {
+        match self {
+            Self::Direct(connection) => connection.alive(),
+            Self::Vendor(connection) => connection.alive(),
+        }
+    }
+    fn inspect(&self, sql: &str, deadline: Instant) -> Result<(usize, Arc<[Column]>)> {
+        match self {
+            Self::Direct(connection) => connection.inspect(sql, deadline),
+            Self::Vendor(connection) => connection.inspect(sql, deadline),
+        }
+    }
+    fn execute(&self, sql: &str, values: &[Value], deadline: Instant) -> Result<Execution> {
+        match self {
+            Self::Direct(connection) => connection.prepare(sql, values, deadline)?.execute(),
+            Self::Vendor(connection) => connection.prepare(sql, values, deadline)?.execute(),
+        }
+    }
+    fn fetch(
+        &self,
+        query: &Query,
+        deadline: Instant,
+        stop: impl Fn() -> bool,
+        emit: impl FnMut(Batch) -> Result<()>,
+    ) -> Result<()> {
+        let limits: Limits = query.limits;
+        match self {
+            Self::Direct(c) => c.prepare(&query.sql, &query.values, deadline)?.fetch(limits, stop, emit),
+            Self::Vendor(c) => c.prepare(&query.sql, &query.values, deadline)?.fetch(limits, stop, emit),
+        }
+    }
+    fn close(self) -> Result<()> {
+        match self {
+            Self::Direct(connection) => connection.close(),
+            Self::Vendor(connection) => connection.close(),
+        }
+    }
+    /// Whether the server connection is gone. The vendor reports that in several ways, so an
+    /// error that does not clearly concern the statement is settled by asking the server.
+    fn lost(&self, error: &Error) -> bool {
+        if matches!(self, Self::Direct(connection) if connection.broken()) {
+            return true;
+        }
+        match error {
+            Error::Driver { sqlstate: Some(state), .. } if state.starts_with("08") => true,
+            Error::Driver { sqlstate: Some(state), .. } if ["21", "22", "23", "42", "44"].contains(&&state[..2]) => {
+                false
+            }
+            Error::Driver { .. } | Error::Cleanup { .. } => !self.alive(),
+            _ => false,
+        }
+    }
 }
 
 fn worker(
@@ -530,7 +630,7 @@ fn worker(
     mut receiver: mpsc::Receiver<Command>,
     ready: oneshot::Sender<Result<()>>,
 ) {
-    let environment = match Environment::new(login.client, running.clone()) {
+    let environment = match Client::new(login, &running) {
         Ok(v) => v,
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -538,7 +638,7 @@ fn worker(
         }
     };
     let connect = || {
-        let connection = environment.connect(&login.alias, &login.options.username, &login.options.password)?;
+        let connection = environment.connect(login, &running)?;
         connection.autocommit(true)?;
         Ok(connection)
     };
@@ -581,7 +681,7 @@ fn worker(
                     && let Some(v) = connection.take()
                 {
                     // The server rolls back when its connection is gone.
-                    if connection_lost(&v, &error) {
+                    if v.lost(&error) {
                         state.lost.fetch_add(1, Ordering::AcqRel);
                         environment.discard_lost(v);
                     } else if let Err(error) = v.close() {
@@ -664,40 +764,39 @@ fn worker(
                             c.autocommit(true)
                         })
                         .map(|()| Reply::Done),
-                    Kind::Execute(query) => c
-                        .prepare(&query.sql, &query.values, request.deadline)
-                        .and_then(|p| p.execute())
-                        .map(Reply::Executed),
+                    Kind::Execute(query) => c.execute(&query.sql, &query.values, request.deadline).map(Reply::Executed),
                     Kind::Fetch(query, rows) => c
-                        .prepare(&query.sql, &query.values, request.deadline)
-                        .and_then(|p| {
-                            p.fetch(
-                                query.limits,
-                                || stop() || rows.is_closed(),
-                                |mut batch| loop {
-                                    match rows.try_send(batch) {
-                                        Ok(()) => break Ok(()),
-                                        Err(mpsc::error::TrySendError::Full(value)) => {
-                                            batch = value;
-                                            if stop() || rows.is_closed() {
-                                                break Err(Error::Canceled);
-                                            }
-                                            std::thread::sleep(Duration::from_millis(1));
+                        .fetch(
+                            query,
+                            request.deadline,
+                            || stop() || rows.is_closed(),
+                            |mut batch| loop {
+                                match rows.try_send(batch) {
+                                    Ok(()) => break Ok(()),
+                                    Err(mpsc::error::TrySendError::Full(value)) => {
+                                        batch = value;
+                                        if stop() || rows.is_closed() {
+                                            break Err(Error::Canceled);
                                         }
-                                        _ => break Err(Error::Canceled),
+                                        std::thread::sleep(Duration::from_millis(1));
                                     }
-                                },
-                            )
-                        })
+                                    _ => break Err(Error::Canceled),
+                                }
+                            },
+                        )
                         .map(|()| Reply::Done),
                 };
                 running.end();
-                let lost = result.as_ref().is_err_and(|e| connection_lost(c, e));
+                let lost = result.as_ref().is_err_and(|e| c.lost(e));
                 let cleanup_failed = !lost && environment.failed_cleanup();
                 let result = if lost {
                     // The worker's own next connection is new, so it need not check again.
                     seen_lost = state.lost.fetch_add(1, Ordering::AcqRel) + 1;
-                    Err(Error::ConnectionLost)
+                    match result {
+                        // The server sent something that this client does not understand.
+                        Err(error @ Error::Decode(_)) => Err(error),
+                        _ => Err(Error::ConnectionLost),
+                    }
                 } else if cleanup_failed {
                     Err(Error::Cleanup {
                         primary: Box::new(result.err().unwrap_or(Error::Input("Native operation completed"))),
@@ -713,7 +812,7 @@ fn worker(
                 } else {
                     result
                 };
-                let retire = result.as_ref().is_err_and(|e| broken(e) || control);
+                let retire = result.as_ref().is_err_and(|e| lost || broken(e) || control);
                 if result.is_ok() {
                     state.metrics.completed.fetch_add(1, Ordering::Relaxed);
                 } else {
