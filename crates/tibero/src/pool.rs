@@ -743,6 +743,18 @@ fn worker(
                 let _span = tracing::debug_span!("tibero.operation", worker = index, mutation).entered();
                 let control = matches!(&request.kind, Kind::Begin | Kind::Commit | Kind::Rollback);
                 running.begin(request.number);
+                // The server ends only changes by itself. Without a transaction, a query must not leave
+                // its rows locked either.
+                let unlock = |query: &Query, result: Result<Reply>| {
+                    if transaction
+                        || !crate::direct::sql::locks_rows(&query.sql)
+                        || result.as_ref().is_err_and(|error| c.lost(error))
+                    {
+                        return result;
+                    }
+                    let ended = c.end(true);
+                    result.and_then(|reply| ended.map(|()| reply))
+                };
                 let result = match &request.kind {
                     Kind::Prepare(sql) => c
                         .inspect(sql, request.deadline)
@@ -764,9 +776,12 @@ fn worker(
                             c.autocommit(true)
                         })
                         .map(|()| Reply::Done),
-                    Kind::Execute(query) => c.execute(&query.sql, &query.values, request.deadline).map(Reply::Executed),
-                    Kind::Fetch(query, rows) => c
-                        .fetch(
+                    Kind::Execute(query) => {
+                        unlock(query, c.execute(&query.sql, &query.values, request.deadline).map(Reply::Executed))
+                    }
+                    Kind::Fetch(query, rows) => unlock(
+                        query,
+                        c.fetch(
                             query,
                             request.deadline,
                             || stop() || rows.is_closed(),
@@ -785,6 +800,7 @@ fn worker(
                             },
                         )
                         .map(|()| Reply::Done),
+                    ),
                 };
                 running.end();
                 let lost = result.as_ref().is_err_and(|e| c.lost(e));
@@ -822,7 +838,11 @@ fn worker(
                     .metrics
                     .operation_micros
                     .fetch_add(start.elapsed().as_micros().min(u64::MAX as u128) as u64, Ordering::Relaxed);
-                let result = if mutation && retire { Err(Error::OutcomeUnknown("mutation")) } else { result };
+                // An answer of the server to a commit is certain: it was refused, and the connection
+                // is given up, which rolls the transaction back.
+                let refused = !lost && control && matches!(result, Err(Error::Driver { .. }));
+                let result =
+                    if mutation && retire && !refused { Err(Error::OutcomeUnknown("mutation")) } else { result };
                 let _ = request.reply.send(result);
                 if cleanup_failed {
                     state.fail(Error::Input("Native cleanup failed; pool closed"));

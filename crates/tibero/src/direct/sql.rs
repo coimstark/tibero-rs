@@ -87,6 +87,16 @@ pub(super) fn is_block(sql: &str) -> bool {
     false
 }
 
+/// Whether this query locks the rows that it reads.
+pub(crate) fn locks_rows(sql: &str) -> bool {
+    let parts = parts(sql);
+    let words = parts.iter().filter(|(part, _)| *part == Part::Code).flat_map(|(_, text)| {
+        text.split(|ch: char| !ch.is_alphanumeric() && !"_$#".contains(ch)).filter(|word| !word.is_empty())
+    });
+    let words: Vec<_> = words.collect();
+    words.windows(2).any(|pair| pair[0].eq_ignore_ascii_case("FOR") && pair[1].eq_ignore_ascii_case("UPDATE"))
+}
+
 /// The number of `?` in a block. For other statements the server says it.
 pub(super) fn parameters(sql: &str) -> usize {
     parts(sql).iter().filter(|(part, _)| *part == Part::Code).map(|(_, text)| text.matches('?').count()).sum()
@@ -134,6 +144,18 @@ mod tests {
         }
         for sql in ["SELECT 1 FROM DUAL", "BEGINNING", "\"BEGIN\"", "", "/* BEGIN", "(SELECT 'BEGIN' FROM DUAL)"] {
             assert!(!is_block(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn locking_queries_are_recognised() {
+        for sql in ["SELECT 1 FROM T for /* x */ update", "SELECT A FROM T WHERE B='x' FOR\nUPDATE OF A NOWAIT"] {
+            assert!(locks_rows(sql), "{sql}");
+        }
+        for sql in
+            ["SELECT 'FOR UPDATE' FROM T", "SELECT \"FOR UPDATE\" FROM T -- for update", "SELECT FOR_UPDATE FROM T"]
+        {
+            assert!(!locks_rows(sql), "{sql}");
         }
     }
 

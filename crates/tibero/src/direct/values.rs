@@ -403,7 +403,7 @@ pub(super) enum Bound {
 const INLINE_TEXT: usize = 4000;
 const INLINE_BYTES: usize = 2000;
 
-pub(super) fn bind(value: &Value, charset: Charset) -> Result<Bound, Error> {
+pub(super) fn bind(value: &Value, charset: Charset, national: Charset) -> Result<Bound, Error> {
     value.validate()?;
     Ok(match value {
         Value::Null(kind) => {
@@ -417,7 +417,15 @@ pub(super) fn bind(value: &Value, charset: Charset) -> Result<Bound, Error> {
         }
         Value::Text(text) | Value::Clob(text) => {
             let bytes = charset.encode(text)?.into_owned();
-            if bytes.len() > INLINE_TEXT { Bound::Later(ty::CLOB, bytes) } else { Bound::Inline(ty::VARCHAR, bytes) }
+            if bytes.len() <= INLINE_TEXT {
+                return Ok(Bound::Inline(ty::VARCHAR, bytes));
+            }
+            // The server loses characters of more than 16 bits in a CLOB, also when the column
+            // could hold them.
+            match text.chars().any(|ch| ch > '\u{FFFF}').then(|| national.encode(text)) {
+                Some(Ok(bytes)) => Bound::Later(ty::NCLOB, bytes.into_owned()),
+                _ => Bound::Later(ty::CLOB, bytes),
+            }
         }
         Value::Binary(bytes) | Value::Blob(bytes) => {
             if bytes.len() > INLINE_BYTES {
@@ -542,7 +550,9 @@ mod tests {
             assert_eq!(text(ty::BINARY_DOUBLE, 0, &stored.to_be_bytes()).parse::<f64>().unwrap(), value);
         }
         assert_eq!(text(ty::BINARY_FLOAT, 0, &(0.1f32.to_bits() ^ 1 << 31).to_be_bytes()), "0.1");
-        let Bound::Inline(ty::BINARY_DOUBLE, bytes) = bind(&Value::Float(1e300), Charset::Utf8).unwrap() else {
+        let Bound::Inline(ty::BINARY_DOUBLE, bytes) =
+            bind(&Value::Float(1e300), Charset::Utf8, Charset::Utf16).unwrap()
+        else {
             panic!("1e300 does not fit into NUMBER")
         };
         assert_eq!(text(ty::BINARY_DOUBLE, 0, &bytes).parse::<f64>().unwrap(), 1e300);
@@ -551,13 +561,22 @@ mod tests {
     #[test]
     fn long_text_is_split_between_characters() {
         let long = "é日😀".repeat(20_000);
-        let Bound::Later(kind, bytes) = bind(&Value::Text(long.clone()), Charset::Utf8).unwrap() else {
+        let Bound::Later(kind, bytes) = bind(&Value::Text(long.clone()), Charset::Utf8, Charset::Utf16).unwrap() else {
             panic!("too long to be sent with the statement")
         };
-        let pieces = pieces(kind, &bytes, Charset::Utf8).unwrap();
+        let pieces = pieces(kind, &bytes, Charset::Utf16).unwrap();
         assert!(pieces.len() > 1 && pieces.iter().all(|piece| piece.len() <= PIECE));
-        assert_eq!(pieces.iter().map(|piece| std::str::from_utf8(piece).unwrap()).collect::<String>(), long);
-        assert!(matches!(bind(&Value::Text("é".repeat(2000)), Charset::Utf8), Ok(Bound::Inline(ty::VARCHAR, _))));
+        assert_eq!(pieces.iter().map(|piece| Charset::Utf16.decode(piece).unwrap()).collect::<String>(), long);
+        let wide = Value::Text("😀".repeat(1001));
+        let Ok(Bound::Later(ty::NCLOB, bytes)) = bind(&wide, Charset::Utf8, Charset::Utf16) else {
+            panic!("characters of more than 16 bits are sent as NCLOB")
+        };
+        assert_eq!(bytes.len(), 4004);
+        assert!(matches!(bind(&wide, Charset::Utf8, Charset::Latin1), Ok(Bound::Later(ty::CLOB, _))));
+        assert!(matches!(
+            bind(&Value::Text("é".repeat(2000)), Charset::Utf8, Charset::Utf16),
+            Ok(Bound::Inline(ty::VARCHAR, _))
+        ));
     }
 
     #[test]

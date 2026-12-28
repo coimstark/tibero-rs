@@ -121,6 +121,7 @@ ended by a zero. The highest bit of the flags says that the server has ended the
 | --- | --- |
 | Login, reading, all types above, parameters, large objects, blocks, cancellation, errors | against a real Tibero 7 server with a UTF-8 database, protocol 2.22, on macOS arm64, Linux x86_64 and Linux arm64 |
 | Same results as with the vendor client | same server, same checks, Linux x86_64 |
-| Changed rows, commit, unknown outcomes, lost connections, refused logins, other servers of a cluster | against an invented server in [`tests/direct.rs`](../crates/tibero/tests/direct.rs) |
+| Inserted and changed rows, large objects, transactions, savepoints, definitions, triggers, locks, deadlocks, refused changes and commits, lost connections and unknown outcomes | same server, on macOS arm64, in [`tests/writes.rs`](../crates/tibero/tests/writes.rs) |
+| Refused logins, other servers of a cluster | against an invented server in [`tests/direct.rs`](../crates/tibero/tests/direct.rs) |
 | TLS | against an invented server; not against a real one |
 | Databases with another character set, big-endian servers, Tibero 6 | not checked |

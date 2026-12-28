@@ -1,7 +1,9 @@
-//! Writes to a table that it creates and drops. See `docs/testing.md`.
+//! What the crate promises, on a real server through either client, in a table that this test creates
+//! and drops. See `docs/testing.md`.
 
 mod server;
 
+use server::owned::Owned;
 use std::time::{Duration, Instant};
 use tibero::{Clob, ConnectOptions, Decimal, Error, FromRow, Limits, Pool, PoolOptions, Result, Row, query, query_as};
 
@@ -12,8 +14,6 @@ fn options() -> ConnectOptions {
         None => ConnectOptions::from_env().expect("real Tibero credentials/configuration required"),
     }
 }
-
-static TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Item {
     id: i64,
@@ -262,98 +262,24 @@ async fn contract(pool: &Pool, table: &str) -> Result<()> {
     Ok(())
 }
 
-#[ignore = "creates and drops its own table; needs a disposable Tibero server"]
+#[ignore = "changes the server; see docs/testing.md"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_tibero_contract_and_cleanup() {
-    let _serial = TEST_SERIAL.lock().await;
-    assert_eq!(
-        std::env::var("TIBERO_INTEGRATION_ALLOW_DDL").as_deref(),
-        Ok("1"),
-        "explicit scoped integration DDL opt-in required"
-    );
-    let table = owned_table();
-    let pool =
-        Pool::connect(options(), PoolOptions { acquire_timeout: Duration::from_secs(10), ..PoolOptions::default() })
-            .await
-            .expect("real Tibero connection required");
-    let exists = |table: String| {
-        let pool = pool.clone();
-        async move {
-            query("SELECT COUNT(*) AS N FROM USER_TABLES WHERE TABLE_NAME=?")
-                .bind(table)
-                .fetch_one(&pool)
-                .await?
-                .try_get::<i64>("N")
+    let limits = PoolOptions { acquire_timeout: Duration::from_secs(10), ..PoolOptions::default() };
+    let pool = Pool::connect(options(), limits).await.expect("real Tibero connection required");
+    let owned = Owned::start(&pool);
+    let definition = "CREATE TABLE $ (ID NUMBER(19) PRIMARY KEY,NOTE VARCHAR(200),AMOUNT NUMBER(28,8),PAYLOAD RAW(32),\
+         OPTIONAL_VALUE VARCHAR(20),LARGE_NOTE CLOB)";
+    let result = match owned.create("TABLE", "NATIVE", definition).await {
+        Ok(table) => {
+            let pool = pool.clone();
+            // In a task of its own, so that a panic does not prevent the cleanup.
+            tokio::spawn(async move { contract(&pool, &table).await }).await
         }
+        Err(error) => Ok(Err(error)),
     };
-    assert_eq!(exists(table.clone()).await.unwrap(), 0, "random test name already exists; no DDL performed");
-    let created=query(format!("CREATE TABLE {table} (ID NUMBER(19) PRIMARY KEY,NOTE VARCHAR(200),AMOUNT NUMBER(28,8),PAYLOAD RAW(32),OPTIONAL_VALUE VARCHAR(20),LARGE_NOTE CLOB)")).execute(&pool).await;
-    let result = match created {
-        Ok(_) => {
-            let p = pool.clone();
-            let t = table.clone();
-            match tokio::spawn(async move { contract(&p, &t).await }).await {
-                Ok(r) => r,
-                Err(_) => Err(Error::Input("Native contract assertion failed")),
-            }
-        }
-        Err(e) => Err(e),
-    };
-    let cleanup = async {
-        if exists(table.clone()).await? != 0 {
-            query(format!("DROP TABLE {table} PURGE")).execute(&pool).await?;
-        }
-        if exists(table.clone()).await? != 0 {
-            return Err(Error::Input("Owned test table cleanup not verified"));
-        }
-        Ok(())
-    }
-    .await;
+    owned.clean().await.expect("cleanup");
     let drained = pool.close(Duration::from_secs(15)).await;
-    cleanup.expect("owned integration table cleanup failed");
-    result.expect("actual Tibero contract failed");
+    result.expect("a check panicked").expect("actual Tibero contract failed");
     drained.expect("native workers did not drain cleanly");
-    println!("Owned integration table absence verified; native workers drained");
-}
-
-fn owned_table() -> String {
-    let name = std::env::var("TIBERO_INTEGRATION_TABLE").expect("runner must provide a unique owned test table");
-    assert!(
-        name.starts_with("TRS_IT_")
-            && name.len() == 23
-            && name[7..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_lowercase()),
-        "invalid owned test table identifier"
-    );
-    name
-}
-
-#[ignore = "drops the table of an interrupted run"]
-#[tokio::test]
-async fn cleanup_owned_table() {
-    let _serial = TEST_SERIAL.lock().await;
-    assert_eq!(std::env::var("TIBERO_INTEGRATION_ALLOW_DDL").as_deref(), Ok("1"));
-    let table = owned_table();
-    let pool = Pool::connect(options(), PoolOptions::default()).await.expect("real Tibero required for cleanup");
-    let n = query("SELECT COUNT(*) AS N FROM USER_TABLES WHERE TABLE_NAME=?")
-        .bind(table.clone())
-        .fetch_one(&pool)
-        .await
-        .unwrap()
-        .try_get::<i64>("N")
-        .unwrap();
-    if n != 0 {
-        query(format!("DROP TABLE {table} PURGE")).execute(&pool).await.expect("owned table drop failed");
-    }
-    assert_eq!(
-        query("SELECT COUNT(*) AS N FROM USER_TABLES WHERE TABLE_NAME=?")
-            .bind(table)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-            .try_get::<i64>("N")
-            .unwrap(),
-        0
-    );
-    pool.close(Duration::from_secs(15)).await.unwrap();
-    println!("Exact owned integration table absence verified");
 }

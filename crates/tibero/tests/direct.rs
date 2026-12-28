@@ -190,6 +190,32 @@ async fn a_commit_without_an_answer_is_unknown() {
 }
 
 #[tokio::test]
+async fn a_refused_commit_says_why() {
+    let (port, _requests) = server(17, |kind, body| match kind {
+        23 => Some(failure(-12_120, "ERRFR", "Transaction rolled back.")),
+        _ => accept_all(kind, body),
+    });
+    let pool = connect(options(port)).await.unwrap();
+    let mut transaction = pool.begin().await.unwrap();
+    query("DELETE FROM T").execute(&mut transaction).await.unwrap();
+    let error = transaction.commit().await.unwrap_err();
+    assert_eq!((error.native_code(), error.message()), (Some(-12_120), Some("Transaction rolled back.")));
+    // The pool goes on with a new connection.
+    query("DELETE FROM T").execute(&pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_locking_query_outside_a_transaction_leaves_no_lock() {
+    let (port, requests) = server(17, accept_all);
+    let pool = connect(options(port)).await.unwrap();
+    query("SELECT A FROM T FOR UPDATE").execute(&pool).await.unwrap();
+    assert_eq!(kinds(&requests), [137, 3, 6, 23]);
+    let mut transaction = pool.begin().await.unwrap();
+    query("SELECT A FROM T FOR UPDATE").execute(&mut transaction).await.unwrap();
+    assert_eq!(kinds(&requests), [3, 6]);
+}
+
+#[tokio::test]
 async fn an_error_keeps_number_state_and_text() {
     let (port, _requests) = server(17, |kind, body| match kind {
         6 => Some(failure(-10_007, "23000", "UNIQUE constraint violation.\n")),

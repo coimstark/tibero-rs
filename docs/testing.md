@@ -32,18 +32,29 @@ export TIBERO_VENDOR_CLIENT=1
 
 ## Checks that write
 
-Only for a server that you may write to. They create one table with the name you give, use it and
-drop it. They refuse a name that already exists. The settings come from
-`TIBERO_ENV_FILE` as above, or from `ConnectOptions::from_env` if that is not set; the second way needs an
-entry in `tbdsn.tbr` and the vendor client.
+Only for a server that you may write to. They create objects with unused names, `COIM_TEST_`, eight random
+hexadecimal digits and a suffix, in the schema of the login, and use nothing else. Each name is written to
+an inventory file before the object is created. At the end, exactly these objects are dropped, and
+the catalog of the server is asked whether they are gone. The file is removed only then.
 
 ```bash
-export TIBERO_INTEGRATION_ALLOW_DDL=1
-export TIBERO_INTEGRATION_TABLE=TRS_IT_0123456789ABCDEF   # 16 random hexadecimal digits
-cargo test -p tibero --test native -- --ignored --exact actual_tibero_contract_and_cleanup
+export TIBERO_ENV_FILE=/path/to/connection.env
+export TIBERO_TEST_WRITES=1
+export TIBERO_TEST_INVENTORY=/path/to/a/new/file
+cargo test -p tibero --test writes -- --ignored --nocapture --exact writes_to_a_real_server
+cargo test -p tibero --test native -- --ignored --nocapture
 ```
 
-If that was interrupted, run the test `cleanup_owned_table` with the same table name.
+If a run was interrupted, the file is still there, and the next run refuses to start. This drops what is left:
+
+```bash
+cargo test -p tibero --test writes -- --ignored --nocapture --exact cleans_up_an_interrupted_run
+```
+
+`TIBERO_TEST_MESSAGES=1` also prints what the server says about errors, without the name of the login.
+
+`tests/native.rs` also runs through the vendor client: without `TIBERO_ENV_FILE`, its settings come from
+`ConnectOptions::from_env`, which needs an entry in `tbdsn.tbr`.
 
 ## ABI
 

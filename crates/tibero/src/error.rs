@@ -121,6 +121,9 @@ impl Error {
                 Some("28") => ErrorKind::Authentication,
                 Some("23") => ErrorKind::Constraint,
                 Some("21" | "22") => ErrorKind::Data,
+                // Tibero has states of its own.
+                Some("ER") if sqlstate.as_deref() == Some("ERRPS") => ErrorKind::Statement,
+                Some("ER") if sqlstate.as_deref() == Some("ERRDT") => ErrorKind::Data,
                 Some("42" | "44") => ErrorKind::Statement,
                 _ if sqlstate.as_deref() == Some("HY008") => ErrorKind::Canceled,
                 _ if sqlstate.as_deref().is_some_and(|state| state.starts_with("HYT")) => ErrorKind::Timeout,

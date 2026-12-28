@@ -97,7 +97,7 @@ programs to run: one runs a query, the other tells whether a vendor client can b
 | | State |
 | --- | --- |
 | Reading, parameters, large objects, blocks, cancellation: macOS arm64, Linux x86_64, Linux arm64 | tested against a real Tibero 7 server with a UTF-8 database |
-| Changed rows, commit, lost connections, unknown outcomes | tested against an invented server only |
+| Writing: inserted and changed rows, `MERGE`, large objects, transactions, savepoints, definitions, triggers, locks, lost connections: macOS arm64 | tested against the same server |
 | TLS | tested against an invented server only |
 | Windows, macOS x86_64 | the same code; not tested against a real server |
 | Tibero 6, databases with another character set | not tested |
@@ -158,6 +158,13 @@ is only accepted by `Option`.
 
 Bind `Clob` and `Blob` for large parameters.
 
+Two things that the server does with exact values:
+
+- A `CLOB` cannot hold characters of more than 16 bits, such as emoji. The server stores U+FFFD instead,
+  without an error, also for a literal. `NCLOB`, `VARCHAR` and `NVARCHAR2` keep them.
+- An `f64` is sent as `NUMBER`, so that 0.1 stays 0.1 in a `NUMBER` column. In a `BINARY_DOUBLE` column the
+  server's conversion can change its last bit.
+
 **Results are never shortened silently.** `Limits` protects `fetch_all` from results that are too
 large. More than the limit is an error. Use `Limits::unlimited()` with a stream, which holds only
 a few batches in memory:
@@ -179,7 +186,8 @@ stopped on the server. Its connection is used again only after the server has an
 
 **Unknown outcomes are reported as unknown.** If the time runs out or the connection breaks
 while a change is being made, you get `Error::OutcomeUnknown`. Nothing is ever sent a second time.
-Check the data before you repeat the change.
+Check the data before you repeat the change. A commit that the server refuses, for example because of a
+deferred constraint, is an ordinary error, and the transaction is rolled back.
 
 **Errors can be logged.** `Display` and `Debug` contain the operation, the server's error code and
 the SQLSTATE, but never SQL, values or the server's text. `Error::message` gives you that text to

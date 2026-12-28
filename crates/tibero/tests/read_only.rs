@@ -7,38 +7,9 @@
 
 mod server;
 
-use server::options;
-use std::fmt::Display;
+use server::{Report, options};
 use std::time::{Duration, Instant};
 use tibero::{Blob, Clob, Decimal, Error, Limits, Pool, PoolOptions, Result, Timestamp, Value, query};
-
-#[derive(Default)]
-struct Report {
-    failed: Vec<String>,
-}
-impl Report {
-    fn record<T, E: Display>(&mut self, step: &str, result: std::result::Result<T, E>) -> Option<T> {
-        match result {
-            Ok(value) => {
-                println!("PASS  {step}");
-                Some(value)
-            }
-            Err(error) => {
-                println!("FAIL  {step}: {error}");
-                self.failed.push(step.to_owned());
-                None
-            }
-        }
-    }
-    fn expect(&mut self, step: &str, result: Result<bool>) {
-        let result = match result {
-            Ok(true) => Ok(()),
-            Ok(false) => Err("unexpected value".to_owned()),
-            Err(error) => Err(error.to_string()),
-        };
-        self.record(step, result);
-    }
-}
 
 async fn text(pool: &Pool, sql: &str) -> Result<String> {
     query(sql).fetch_one(pool).await?.try_get_at(0)

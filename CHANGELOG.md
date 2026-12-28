@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1
+
+Writing was checked against a real server. These defects were found and corrected:
+
+- A commit that the server refuses, for example because of a deferred constraint, was reported as
+  `OutcomeUnknown`. It is now the server's own error.
+- `SELECT … FOR UPDATE` outside a transaction left the rows locked until the connection was used for
+  something else.
+- Text of more than 4000 bytes lost characters of more than 16 bits, such as emoji, in an `NCLOB` column.
+- Syntax errors have the kind `Statement`, and values that cannot be converted have the kind `Data`.
+
 ## 0.5.0
 
 - Connections no longer need the vendor client. The crate speaks Tibero's network protocol itself, on

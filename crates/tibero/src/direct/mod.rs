@@ -3,7 +3,7 @@
 mod charset;
 mod link;
 mod login;
-mod sql;
+pub(crate) mod sql;
 #[cfg(feature = "tls")]
 mod tls;
 mod values;
@@ -194,7 +194,8 @@ impl Connection {
     }
 
     pub(crate) fn prepare(&self, sql: &str, values: &[Value], deadline: Instant) -> Result<Prepared<'_>, Error> {
-        let bounds = values.iter().map(|value| bind(value, self.charset)).collect::<Result<Vec<_>, _>>()?;
+        let bounds =
+            values.iter().map(|value| bind(value, self.charset, self.national)).collect::<Result<Vec<_>, _>>()?;
         let plan = self.plan(sql, deadline).inspect_err(|_| self.settle())?;
         if plan.parameters != values.len() {
             return Err(Error::Input("Parameter count mismatch"));
@@ -369,7 +370,8 @@ impl Connection {
                         return Err(self.confused(OPERATION));
                     };
                     let piece = |bytes: &[u8]| Request::new(kind::PUT_DATA).u32(index).u32(cursor).bytes(bytes);
-                    for bytes in pieces(*data_type, bytes, self.charset)? {
+                    let charset = if *data_type == ty::NCLOB { self.national } else { self.charset };
+                    for bytes in pieces(*data_type, bytes, charset)? {
                         self.send(OPERATION, piece(&bytes))?;
                     }
                     self.call(OPERATION, piece(&[]), deadline)?
